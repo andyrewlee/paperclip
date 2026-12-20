@@ -121,7 +121,10 @@ if [[ "$method" == "GET" && "$url" == */work-products ]]; then
 fi
 
 if [[ "$method" == "GET" && "$url" == */attachments ]]; then
-  if [[ -f "$FAKE_CURL_STATE_DIR/upload-committed" ]]; then
+  if [[ -f "$FAKE_CURL_STATE_DIR/inventory" ]]; then
+    jq -c --argjson match "$(attachment_json)" '. + [$match]' "$FAKE_CURL_STATE_DIR/inventory" >"$output_file"
+    printf '200'
+  elif [[ -f "$FAKE_CURL_STATE_DIR/upload-committed" ]]; then
     respond "[$(attachment_json)]" 200
   else
     respond '[]' 200
@@ -454,6 +457,15 @@ describe("paperclip skill utils", () => {
       ]),
     );
     expect(await fs.readFile(path.join(harness.stateDir, "upload-count"), "utf8")).toBe("1");
+  });
+
+  it("reuses the matching artifact at the end of a large attachment inventory", async () => {
+    const harness = await makeArtifactHelperHarness(cleanupDirs);
+    const inventory = Array.from({ length: 158 }, (_, i) => ({ id: String(i), originalFilename: "x".repeat(1450) }));
+    await fs.writeFile(path.join(harness.stateDir, "inventory"), JSON.stringify(inventory));
+    const result = await harness.run();
+    expect(result.stdout).toContain("Reused matching artifact from this run");
+    expect(await fs.readFile(path.join(harness.stateDir, "request-log"), "utf8")).not.toMatch(/POST .*\/attachments/);
   });
 
   it("does not recover an attachment whose immutable originating run differs", async () => {
