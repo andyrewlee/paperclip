@@ -5168,6 +5168,13 @@ export async function runChildProcess(
               }, opts.timeoutSec * 1000)
             : null;
 
+        child.stdout?.on("error", (err) =>
+          onLogError(err, runId, "failed to read child process stdout"),
+        );
+        child.stderr?.on("error", (err) =>
+          onLogError(err, runId, "failed to read child process stderr"),
+        );
+
         child.stdout?.on("data", (chunk: unknown) => {
           const readable = child.stdout;
           if (!readable) return;

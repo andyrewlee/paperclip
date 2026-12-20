@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONNECTION_INTENT_AGENT_GUIDANCE } from "@paperclipai/shared";
 import {
   commandPathCandidates,
@@ -741,6 +741,33 @@ describe("adapter skill snapshots", () => {
 });
 
 describe("runChildProcess", () => {
+  it.each(["stdout", "stderr"] as const)("reports a child %s pipe reset without losing its exit status", async (stream) => {
+    const runId = randomUUID();
+    const failure = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    const onLogError = vi.fn();
+    const result = await runChildProcess(
+      runId,
+      process.execPath,
+      ["-e", "process.stdout.write('ready'); process.exitCode = 7"],
+      {
+        cwd: process.cwd(),
+        env: {},
+        timeoutSec: 5,
+        graceSec: 1,
+        onLog: async () => {},
+        onLogError,
+        onSpawn: async () => {
+          await Promise.resolve();
+          runningProcesses.get(runId)!.child[stream]!.emit("error", failure);
+        },
+      },
+    );
+
+    expect(onLogError).toHaveBeenCalledExactlyOnceWith(failure, runId, `failed to read child process ${stream}`);
+    expect(result).toMatchObject({ exitCode: 7, stdout: "ready" });
+    expect(runningProcesses.has(runId)).toBe(false);
+  });
+
   it("does not crash when the child closes stdin before a delayed write", async () => {
     const tempDir = await fs.mkdtemp(
       path.join(os.tmpdir(), "paperclip-stdin-epipe-"),
