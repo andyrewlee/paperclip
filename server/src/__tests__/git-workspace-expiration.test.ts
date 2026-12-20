@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { companies, projects, projectWorkspaces, issues, executionWorkspaces, agents, heartbeatRuns, issueRecoveryActions, nativeRunFinalizations, workspaceRuntimeServices, executionWorkspaceRestorePoints, createDb, applyPendingMigrations, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS } from "@paperclipai/db";
 import { markGitRestorePointExpired } from "../services/git-restore-point-storage.js";
 import { GIT_RESTORE_POINT_EXPIRED_WARNING } from "../services/execution-workspaces.js";
@@ -43,6 +44,30 @@ import {
 
 describeEmbeddedPostgres("reconstructable Git expiration", () => {
   useGitWorkspaceExpirationHarness();
+
+  it("skips the eligibility scan for a missing worktree without losing live-consumer protection", async () => {
+    const f = await fixture();
+    const moved = f.cwd + "-away";
+    await fs.rename(f.cwd, moved);
+    const queries = vi.spyOn(PgDialect.prototype, "sqlToQuery");
+    const scans = () => queries.mock.results.filter(r => r.type === "return" && r.value.sql.includes("relevant_runs AS"));
+    try {
+      const skipped = [];
+      for (let i = 0; i < 10; i++) skipped.push(await f.expire({ dryRun: i % 2 === 0 }));
+      expect(scans()).toHaveLength(0);
+      for (const result of skipped) {
+        expect(result).toMatchObject({ candidate: false, expired: false, skipReason: "missing_unverified_worktree" });
+      }
+      expect((await f.row()).metadata?.gitCacheRestoration).toBeUndefined();
+      await fs.rename(moved, f.cwd);
+      await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, f.issueId));
+      expect(await f.expire()).toMatchObject({ expired: false, skipReason: "live_or_unresolved_consumer" });
+      expect(scans()).toHaveLength(1);
+      expect(await exists(f.cwd)).toBe(true);
+    } finally {
+      queries.mockRestore();
+    }
+  });
 
   it("expires through the lifecycle worker and restores the recorded commit after upstream advances", async () => {
     const f = await fixture();
