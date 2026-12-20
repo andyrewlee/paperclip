@@ -1,12 +1,13 @@
 import { writeExecutionControl } from "../services/execution-control-notifications.js";
 import { reconcileSafeNativeReplacements } from "../services/native-runtime/native-safe-replacement.js";
 import { localAiLoginService } from "../services/local-ai-login.js";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { agents, agentWakeupRequests, companies, createDb, heartbeatRuns, issues, issueRecoveryActions, nativeRunFinalizations, applyPendingMigrations } from "@paperclipai/db";
 import { installDatabaseWorkSignals } from "../../../packages/db/src/work-signals.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { captureClientQueries } from "./helpers/query-plan.js";
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import { createDeliveryWorkCoordinator } from "../services/delivery-work-coordinator.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../services/delivery-work-notifications.js";
@@ -223,6 +224,33 @@ describe.skipIf(!support.supported)("execution-control durable work", () => {
     await registerExecutionControlWork(c, Object.values(schedule).map((next, i) => ({ queue: topics[i]!, run: runs[i]!, next }))).ready;
     await quiet(c);
   });
+
+  it("reads large recovery evidence once when computing the next workspace deadline", async () => {
+    const run = await runRow("failed");
+    const due = Date.now() + 60_000;
+    await db.insert(issueRecoveryActions).values({
+      companyId, sourceIssueId: issueId, kind: "active_run_watchdog", ownerType: "system",
+      cause: "native_workspace_sync_out_retry_exhausted", fingerprint: run.id, nextAction: "Save work",
+      evidence: {
+        runId: run.id,
+        systemRecovery: { ...createSystemRecovery(run.id), nextAttemptAt: due },
+        workspaceRecovery: {
+          schema: "paperclip.workspace-recovery.v1", runId: run.id,
+          status: "queued", stage: "verifying_stop", attempt: 0, attemptLimit: 6, requestIds: [],
+        },
+        history: randomBytes(192 * 1024).toString("base64"),
+      },
+    });
+
+    const { result, queries } = await captureClientQueries(db, () => nextWorkspaceRecoveryAt(db));
+    expect(result).toBe(due);
+    expect(queries).toHaveLength(1);
+    const [{ query, params }] = queries;
+    const [explain] = await db.$client.unsafe(`explain (analyze, buffers, format json) ${query}`, params as never[]);
+    const plan = explain["QUERY PLAN"][0].Plan;
+    expect(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]).toBeLessThan(300);
+  });
+
   it("schedules only a current unfinished workspace recovery and becomes quiet with retained history", async () => {
     const run = await runRow("failed");
     const state = createSystemRecovery(run.id);

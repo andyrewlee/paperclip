@@ -120,13 +120,19 @@ export async function loadSystemRecovery(db: Db, source: WorkspaceRecoverySource
 }
 
 export async function nextWorkspaceRecoveryAt(db: Db): Promise<number | null> {
+  const recoveryActions = sql`(
+    select id, company_id, source_issue_id, cause, status, outcome, evidence #> '{}' as evidence
+    from ${issueRecoveryActions}
+    where evidence ? 'systemRecovery'
+    offset 0
+  ) as issue_recovery_actions`;
   const rows = await db.select({ at: sql<number>`case
     when ${retainedSourceFallbackPendingCondition()} then ${retainedSourceFallbackDueAt()}
     when ${stopProofRearmPendingCondition()} then ${stopProofRearmDueAt()}
     when ${capturePolicyRearmPendingCondition()} then ${capturePolicyRearmDueAt()}
     when jsonb_typeof(${issueRecoveryActions.evidence}#>'{systemRecovery,nextAttemptAt}') = 'number'
     then (${issueRecoveryActions.evidence}#>>'{systemRecovery,nextAttemptAt}')::bigint else 0 end` })
-    .from(issueRecoveryActions).innerJoin(heartbeatRuns, and(
+    .from(recoveryActions).innerJoin(heartbeatRuns, and(
       eq(heartbeatRuns.companyId, issueRecoveryActions.companyId),
       eq(heartbeatRuns.id, sql`case when ${issueRecoveryActions.evidence}->>'runId' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
         then (${issueRecoveryActions.evidence}->>'runId')::uuid end`),
