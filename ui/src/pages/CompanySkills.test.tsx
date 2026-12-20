@@ -19,16 +19,58 @@ const skill = {
   sharingScope: "company", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
-vi.mock("../context/CompanyContext", () => ({ useCompany: () => ({ selectedCompanyId: "company-1", selectedCompany: { id: "company-1", issuePrefix: "EX" }, companies: [] }) }));
+vi.mock("../context/ThemeContext", () => ({ useTheme: () => ({ theme: "light" }) }));
+vi.mock("../context/CompanyContext", () => ({ useOptionalCompany: () => null, useCompany: () => ({ selectedCompanyId: "company-1", selectedCompany: { id: "company-1", issuePrefix: "EX" }, companies: [] }) }));
 vi.mock("../context/BreadcrumbContext", () => ({ useBreadcrumbs: () => ({ setBreadcrumbs: () => {} }) }));
 vi.mock("../context/ToastContext", () => ({ useToastActions: () => ({ pushToast: () => {} }) }));
 vi.mock("../hooks/useStreamlinedUiEnabled", () => ({ useStreamlinedUiEnabled: () => ({ enabled: true }) }));
 vi.mock("@/lib/router", async () => await import("react-router-dom"));
-vi.mock("../components/MarkdownBody", () => ({ MarkdownBody: ({ children }: { children: string }) => <div>{children}</div> }));
 vi.mock("../components/MarkdownEditor", () => ({ MarkdownEditor: () => null }));
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 afterEach(() => { document.body.innerHTML = ""; });
+
+it.each([
+  ["overview", "/skills/example"],
+  ["files", "/skills/example/files/SKILL.md?tab=files"],
+])("resolves saved skill links on the production %s tab", async (_tab, route) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const content = "[Saved guide](references/note.md#start) and [Missing guide](references/missing.md)";
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("fetch", async (input: string) => {
+    const { pathname } = new URL(input, "http://localhost");
+    if (pathname.endsWith("/files")) {
+      return Response.json({ skillId: skill.id, path: "SKILL.md", kind: "skill", content, language: "markdown", markdown: true });
+    }
+    if (pathname.endsWith("/folders")) return Response.json({ folders: [], unfiledCount: 0, allCount: 1 });
+    if (pathname.endsWith("/skills")) return Response.json([skill]);
+    return Response.json(pathname.endsWith("/example") || pathname.endsWith("/skill-1") ? skill : []);
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[route]}>
+          <TooltipProvider>
+            <Routes><Route path="/skills/*" element={<ProductionCompanySkills />} /></Routes>
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ));
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(host.textContent).toContain("Missing guide");
+    });
+    const links = Array.from(host.querySelectorAll("a"));
+    expect(links.find(a => a.textContent === "Saved guide")?.getAttribute("href")).toBe("/skills/example/files/references/note.md#start");
+    expect(links.some(a => a.textContent === "Missing guide")).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+  }
+});
 
 it.each<[string, ComponentType]>([["current", CompanySkills], ["production", ProductionCompanySkills]])(
   "shows why a link is not used, and keeps the loaded file after any other error, on the %s page", async (_name, Page) => {

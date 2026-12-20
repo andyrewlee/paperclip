@@ -10,7 +10,7 @@ import { SkillBinaryFile } from "../components/SkillBinaryFile";
 import { SkillSourceProvenance } from "../components/SkillSourceProvenance";
 import { AgentIdentity } from "@/components/AgentIdentity";
 import { AgentAvatar } from "@/components/AgentAvatar";
-import { memo, startTransition, useEffect, useMemo, useRef, useState, type SVGProps } from "react";
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type SVGProps } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "@/lib/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
@@ -45,6 +45,7 @@ import { queryKeys } from "../lib/queryKeys";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { useCopyAction } from "../lib/use-copy-action";
 import { EmptyState } from "../components/EmptyState";
+import { skillFileLinkHref } from "@/lib/skill-file-links";
 import { MarkdownBody } from "../components/MarkdownBody";
 import { LazyMarkdownEditor as MarkdownEditor } from "../components/LazyMarkdownEditor";
 import { PageSkeleton } from "../components/PageSkeleton";
@@ -3042,6 +3043,11 @@ export function SkillDetailPage({
     return () => window.removeEventListener("beforeunload", handler);
   }, [isDirty]);
 
+  const resolveFileLinkHref = useCallback(
+    (href: string) => detail ? skillFileLinkHref(detail, selectedPath, href, routeSkills ?? [detail]) : null,
+    [detail, selectedPath, routeSkills],
+  );
+
   if (!detail) {
     return loading ? <PageSkeleton variant="detail" /> : <EmptyState icon={Boxes} message="Skill not found." />;
   }
@@ -3168,7 +3174,7 @@ export function SkillDetailPage({
               />
             )
           ) : file.markdown && viewMode === "preview" ? (
-            <MarkdownBody softBreaks={false} linkIssueReferences={false}>{body}</MarkdownBody>
+            <MarkdownBody softBreaks={false} linkIssueReferences={false} resolveLinkHref={resolveFileLinkHref}>{body}</MarkdownBody>
           ) : (
             <pre className={cn("overflow-x-auto whitespace-pre-wrap wrap-break-word border-0 bg-transparent p-0 font-mono text-sm text-foreground", ANALYTICS_MASK_CLASS)}>
               <code>{file.content}</code>
@@ -3187,7 +3193,7 @@ export function SkillDetailPage({
           {fileLoading ? (
             <PageSkeleton variant="detail" />
           ) : file?.markdown ? (
-            <MarkdownBody softBreaks={false} linkIssueReferences={false}>{body || skill.description || "No overview yet."}</MarkdownBody>
+            <MarkdownBody softBreaks={false} linkIssueReferences={false} resolveLinkHref={resolveFileLinkHref}>{body || skill.description || "No overview yet."}</MarkdownBody>
           ) : (
             <p className="text-sm text-muted-foreground">{skill.description ?? "No overview yet."}</p>
           )}
